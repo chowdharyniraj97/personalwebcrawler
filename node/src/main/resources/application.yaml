@@ -1,0 +1,29 @@
+# Defaults for the local stack. Override crawler.* with CRAWLER_* environment variables, for
+# example CRAWLER_INGEST_THREADS=8.
+spring:
+  application:
+    name: crawler-node
+  kafka:
+    bootstrap-servers: ${CRAWLER_BOOTSTRAP_SERVERS:localhost:19092}
+    consumer:
+      group-id: ${CRAWLER_GROUP_ID:crawler-frontier}
+      auto-offset-reset: earliest
+      # Spring commits after each batch is ingested, never on a timer.
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+    producer:
+      acks: all
+      compression-type: zstd
+      key-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      properties:
+        enable.idempotence: true
+    listener:
+      ack-mode: batch
+
+crawler:
+  ingest-threads: 4
+  data-dir: data/frontier
+  frontier-cache-bytes: 268435456 # 256 MB
+  frontier-write-buffer-bytes: 134217728 # 128 MB

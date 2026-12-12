@@ -10,6 +10,7 @@ protobuf = "4.36.2"
 rocksdb = "11.8.1"
 slf4j = "2.0.20"
 spotless = "8.11.0"
+spring-boot = "4.2.0"
 xxhash = "2026.0"
 
 [libraries]
@@ -23,8 +24,14 @@ lombok = { module = "org.projectlombok:lombok", version.ref = "lombok" }
 protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
 rocksdb = { module = "org.rocksdb:rocksdbjni", version.ref = "rocksdb" }
 slf4j = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+# Spring Boot's BOM picks the versions of the two starters below. Names avoid one alias being a
+# prefix of another, which would turn the shorter one into a group.
+spring-boot-bom = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
+spring-kafka-starter = { module = "org.springframework.boot:spring-boot-starter-kafka" }
+spring-kafka-test-starter = { module = "org.springframework.boot:spring-boot-starter-kafka-test" }
 xxhash = { module = "net.openhft:zero-allocation-hashing", version.ref = "xxhash" }
 
 [plugins]
 protobuf = { id = "com.google.protobuf", version.ref = "gradle-protobuf" }
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
+spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }

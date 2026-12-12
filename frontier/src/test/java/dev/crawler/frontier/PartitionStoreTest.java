@@ -1,9 +1,7 @@
 package dev.crawler.frontier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.crawler.frontier.proto.FrontierRecord;
 import java.nio.file.Path;
@@ -44,6 +42,11 @@ class PartitionStoreTest {
 
   private PartitionStore open(String name) throws RocksDBException {
     return PartitionStore.open(folder.resolve(name));
+  }
+
+  /** Fingerprints of every WAITING URL due at or before {@code nowMs}, in due order. */
+  private static List<Long> dueAt(PartitionStore store, long nowMs) throws RocksDBException {
+    return store.scanDue(nowMs, Integer.MAX_VALUE).stream().map(DueRecord::fingerprint).toList();
   }
 
   @Test
@@ -116,9 +119,8 @@ class PartitionStoreTest {
     try (var store = open("p0")) {
       store.insertAll(Map.of(1L, record(1, NOW_MS), 2L, record(2, NOW_MS + 60_000)));
 
-      assertTrue(store.isIndexedAsDue(1, NOW_MS));
-      assertTrue(store.isIndexedAsDue(2, NOW_MS + 60_000));
-      assertFalse(store.isIndexedAsDue(2, NOW_MS));
+      assertEquals(List.of(1L), dueAt(store, NOW_MS));
+      assertEquals(List.of(1L, 2L), dueAt(store, NOW_MS + 60_000));
     }
   }
 
@@ -135,7 +137,8 @@ class PartitionStoreTest {
       store.insertAll(Map.of(9L, fetched));
 
       assertEquals(Optional.of(fetched), store.get(9));
-      assertTrue(store.isIndexedAsDue(9, tomorrow));
+      assertEquals(List.of(), dueAt(store, NOW_MS));
+      assertEquals(List.of(9L), dueAt(store, tomorrow));
     }
   }
 
@@ -160,7 +163,7 @@ class PartitionStoreTest {
       store.insertAll(records(fingerprint));
 
       assertEquals(Optional.of(record(fingerprint)), store.get(fingerprint));
-      assertTrue(store.isIndexedAsDue(fingerprint, NOW_MS));
+      assertEquals(List.of(fingerprint), dueAt(store, NOW_MS));
       assertEquals(
           Set.of(fingerprint ^ 1), store.findAbsent(List.of(fingerprint, fingerprint ^ 1)));
     }
@@ -172,7 +175,10 @@ class PartitionStoreTest {
     try (var store = open("p0")) {
       store.insertAll(Map.of(42L, record(42, dueMs)));
 
-      assertTrue(store.isIndexedAsDue(42, dueMs));
+      assertEquals(List.of(42L), dueAt(store, dueMs));
+      if (dueMs > 0) {
+        assertEquals(List.of(), dueAt(store, dueMs - 1));
+      }
     }
   }
 
@@ -214,7 +220,7 @@ class PartitionStoreTest {
 
     try (var reopened = open("p0")) {
       assertEquals(Optional.of(record(42)), reopened.get(42));
-      assertTrue(reopened.isIndexedAsDue(42, NOW_MS));
+      assertEquals(List.of(42L), dueAt(reopened, NOW_MS));
       assertEquals(Set.of(), reopened.findAbsent(List.of(42L)));
     }
   }

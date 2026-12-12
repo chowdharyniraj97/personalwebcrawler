@@ -4,3 +4,6 @@ build/
 .vscode/
 .DS_Store
 .claude/settings.local.json
+
+# Local RocksDB data written by a running node
+data/
