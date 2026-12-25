@@ -35,6 +35,12 @@ class FrontierConfig {
     return new Ingestor(template, Topics.CHANGELOG, stores, clock);
   }
 
+  @Bean
+  HostQueues hostQueues(SchedulerProperties properties) {
+    return new HostQueues(
+        properties.hostQueueCapacity(), properties.hostDelay(), properties.hostIdleMax());
+  }
+
   /**
    * Retries a failed batch forever, never skipping it: skipping would commit its offsets and lose
    * its URLs. Bad records do not fail a batch, since {@link Ingestor} skips them, so a failure is

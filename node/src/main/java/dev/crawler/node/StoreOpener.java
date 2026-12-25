@@ -15,12 +15,18 @@ import org.springframework.stereotype.Component;
  * folder, when the partition is taken away or lost. Kafka calls these on the consumer's own thread
  * inside {@code poll}, so no batch from that consumer is being ingested at the time. Restoring a
  * store from the changelog is CRW-11.
+ *
+ * <p>Other threads use the store too, such as the scheduler. A partition is marked owned only after
+ * its store is open, and on revocation its guard waits for their step in progress, then drops the
+ * partition's host queues and closes the store.
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 class StoreOpener implements ConsumerAwareRebalanceListener {
   private final FrontierStores stores;
+  private final PartitionGuards guards;
+  private final HostQueues queues;
 
   @Override
   public void onPartitionsAssigned(Consumer<?, ?> consumer, Collection<TopicPartition> partitions) {
@@ -30,6 +36,7 @@ class StoreOpener implements ConsumerAwareRebalanceListener {
       } catch (RocksDBException e) {
         throw new IllegalStateException("Cannot open the store of %s".formatted(partition), e);
       }
+      guards.assigned(partition.partition());
     }
     log.info("Opened stores for {}", partitions);
   }
@@ -47,7 +54,15 @@ class StoreOpener implements ConsumerAwareRebalanceListener {
   }
 
   private void close(Collection<TopicPartition> partitions) {
-    partitions.forEach(partition -> stores.close(partition.partition()));
+    for (var partition : partitions) {
+      var number = partition.partition();
+      guards.revoke(
+          number,
+          () -> {
+            queues.dropPartition(number);
+            stores.close(number);
+          });
+    }
     log.info("Closed stores for {}", partitions);
   }
 }

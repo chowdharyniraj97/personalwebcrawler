@@ -5,9 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import dev.crawler.frontier.proto.FrontierRecord;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -240,5 +244,120 @@ class DueIndexTest {
     assertThrows(IllegalArgumentException.class, () -> store.update(1, negative));
     assertEquals(Optional.of(record(1, NOW_MS)), store.get(1));
     assertEquals(List.of(1L), dueAt(NOW_MS));
+  }
+
+  // --- scanDue with a filter and an examine limit ---
+
+  private List<Long> scan(int limit, int maxExamined, Predicate<DueRecord> accept)
+      throws RocksDBException {
+    return store.scanDue(NOW_MS, limit, maxExamined, accept).stream()
+        .map(DueRecord::fingerprint)
+        .toList();
+  }
+
+  /** Inserts URLs 1..count, due one millisecond apart, so the index order is 1, 2, 3, ... */
+  private void insertInOrder(int count) throws RocksDBException {
+    store.insertAll(
+        LongStream.rangeClosed(1, count)
+            .boxed()
+            .collect(Collectors.toMap(fp -> fp, fp -> record(fp, NOW_MS - count + fp))));
+  }
+
+  @Test
+  void skipsRejectedUrlsWithoutCountingThemTowardTheLimit() throws RocksDBException {
+    insertInOrder(3);
+
+    assertEquals(List.of(3L), scan(1, 10, entry -> entry.fingerprint() == 3));
+  }
+
+  @Test
+  void stopsAfterExaminingTheMaximumEvenWhenNothingWasAccepted() throws RocksDBException {
+    insertInOrder(5);
+
+    assertEquals(List.of(), scan(10, 3, entry -> entry.fingerprint() == 5));
+    assertEquals(List.of(5L), scan(10, 5, entry -> entry.fingerprint() == 5));
+  }
+
+  @Test
+  void countsAcceptedUrlsAsExaminedToo() throws RocksDBException {
+    insertInOrder(5);
+
+    assertEquals(List.of(1L, 2L), scan(10, 2, entry -> true));
+  }
+
+  @Test
+  void examinesNothingWhenTheMaximumIsZero() throws RocksDBException {
+    insertInOrder(3);
+
+    assertEquals(List.of(), scan(10, 0, entry -> true));
+  }
+
+  @Test
+  void returnsNothingForALimitOfZeroWithAFilter() throws RocksDBException {
+    insertInOrder(3);
+
+    assertEquals(List.of(), scan(0, 10, entry -> true));
+  }
+
+  @Test
+  void rejectsANegativeMaximumOrAMissingFilter() {
+    assertThrows(IllegalArgumentException.class, () -> scan(1, -1, entry -> true));
+    assertThrows(NullPointerException.class, () -> store.scanDue(NOW_MS, 1, 1, null));
+  }
+
+  @Test
+  void givesTheFilterTheRecordSoItCanJudgeByUrl() throws RocksDBException {
+    store.insertAll(
+        Map.of(
+            1L,
+            FrontierRecords.scheduled("http://full.test/a", NOW_MS - 1),
+            2L,
+            FrontierRecords.scheduled("http://open.test/b", NOW_MS)));
+
+    var scanned = scan(10, 10, entry -> !entry.record().getUrl().contains("full.test"));
+
+    assertEquals(List.of(2L), scanned);
+  }
+
+  @Test
+  void neverExaminesUrlsThatAreNotDueYet() throws RocksDBException {
+    store.insertAll(Map.of(1L, record(1, NOW_MS), 2L, record(2, NOW_MS + 1)));
+    var seen = new ArrayList<Long>();
+
+    scan(
+        10,
+        10,
+        entry -> {
+          seen.add(entry.fingerprint());
+          return true;
+        });
+
+    assertEquals(List.of(1L), seen);
+  }
+
+  @Test
+  void skipsInProgressUrlsWithAFilterToo() throws RocksDBException {
+    insertInOrder(3);
+    store.markInProgress(store.scanDue(NOW_MS, 1));
+
+    assertEquals(List.of(2L, 3L), scan(10, 10, entry -> true));
+  }
+
+  /** More entries than one internal chunk, with most rejected: order and limit still hold. */
+  @Test
+  void keepsDueOrderAcrossManyChunks() throws RocksDBException {
+    insertInOrder(1_000);
+
+    var even = scan(300, 1_000, entry -> entry.fingerprint() % 2 == 0);
+
+    assertEquals(LongStream.rangeClosed(1, 300).map(i -> i * 2).boxed().toList(), even);
+  }
+
+  @Test
+  void theShortFormIsTheFilterFormAcceptingEverything() throws RocksDBException {
+    insertInOrder(5);
+
+    assertEquals(
+        store.scanDue(NOW_MS, 3), store.scanDue(NOW_MS, 3, Integer.MAX_VALUE, entry -> true));
   }
 }

@@ -27,3 +27,10 @@ crawler:
   data-dir: data/frontier
   frontier-cache-bytes: 268435456 # 256 MB
   frontier-write-buffer-bytes: 134217728 # 128 MB
+  scheduler:
+    interval: 1s
+    batch-size: 1000 # URLs moved per partition per pass
+    max-examined: 10000 # index entries read per partition per pass
+    host-queue-capacity: 300
+    host-delay: 1s # between two fetches of one host
+    host-idle-max: 30s

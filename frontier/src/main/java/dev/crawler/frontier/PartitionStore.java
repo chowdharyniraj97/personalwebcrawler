@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.rocksdb.BlockBasedTableConfig;
@@ -24,6 +25,7 @@ import org.rocksdb.ColumnFamilyOptions;
 import org.rocksdb.DBOptions;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksIterator;
 import org.rocksdb.WriteBatch;
 import org.rocksdb.WriteBufferManager;
 import org.rocksdb.WriteOptions;
@@ -76,6 +78,9 @@ public final class PartitionStore implements AutoCloseable {
 
   /** Due index status: queued by the scheduler or being fetched. */
   private static final byte IN_PROGRESS = 1;
+
+  /** Index entries a scan reads before loading their records in one multiGet. */
+  private static final int SCAN_CHUNK = 256;
 
   static {
     RocksDB.loadLibrary();
@@ -215,31 +220,65 @@ public final class PartitionStore implements AutoCloseable {
    *     out unless the files are damaged
    */
   public List<DueRecord> scanDue(long nowMs, int limit) throws RocksDBException {
-    if (limit < 0) {
-      throw new IllegalArgumentException("limit must not be negative: %d".formatted(limit));
+    return scanDue(nowMs, limit, limit, entry -> true);
+  }
+
+  /**
+   * Like {@link #scanDue(long, int)}, but returns only URLs that {@code accept} lets through, and
+   * reads at most {@code maxExamined} index entries, accepted or not. Rejected URLs do not count
+   * toward {@code limit}, so URLs the caller cannot use, such as those of a host whose queue is
+   * full, do not hide the ones behind them; and {@code maxExamined} bounds the work when most are
+   * rejected.
+   *
+   * @throws IllegalArgumentException if {@code limit} or {@code maxExamined} is negative
+   * @throws IllegalStateException if an index entry has no valid record
+   */
+  public List<DueRecord> scanDue(
+      long nowMs, int limit, int maxExamined, Predicate<DueRecord> accept) throws RocksDBException {
+    if (limit < 0 || maxExamined < 0) {
+      throw new IllegalArgumentException(
+          "limit and maxExamined must not be negative: %d, %d".formatted(limit, maxExamined));
     }
-    var fingerprints = new ArrayList<Long>();
+    Objects.requireNonNull(accept, "accept");
+    var accepted = new ArrayList<DueRecord>();
+    var examined = 0;
     try (var iterator = db.newIterator(due)) {
-      for (iterator.seek(new byte[] {WAITING});
-          iterator.isValid() && fingerprints.size() < limit;
-          iterator.next()) {
-        var key = ByteBuffer.wrap(iterator.key());
-        if (key.get() != WAITING || key.getLong() > nowMs) {
-          break; // past the WAITING entries, or not due yet
+      iterator.seek(new byte[] {WAITING});
+      while (accepted.size() < limit && examined < maxExamined) {
+        var chunkSize =
+            Math.min(SCAN_CHUNK, Math.min(maxExamined - examined, limit - accepted.size()));
+        var fingerprints = nextDue(iterator, nowMs, chunkSize);
+        if (fingerprints.isEmpty()) {
+          break;
         }
-        fingerprints.add(key.getLong());
+        examined += fingerprints.size();
+        var values = multiGetRecords(fingerprints);
+        for (var i = 0; i < fingerprints.size() && accepted.size() < limit; i++) {
+          var entry = new DueRecord(fingerprints.get(i), parse(values.get(i), fingerprints.get(i)));
+          if (accept.test(entry)) {
+            accepted.add(entry);
+          }
+        }
       }
       iterator.status();
     }
-    if (fingerprints.isEmpty()) {
-      return List.of();
-    }
+    return List.copyOf(accepted);
+  }
 
-    var values = multiGetRecords(fingerprints);
-    return IntStream.range(0, fingerprints.size())
-        .mapToObj(
-            i -> new DueRecord(fingerprints.get(i), parse(values.get(i), fingerprints.get(i))))
-        .toList();
+  /**
+   * Reads up to {@code max} fingerprints from where the iterator stands, stopping at the first
+   * entry that is not WAITING or not yet due, and leaves the iterator after the last one read.
+   */
+  private static List<Long> nextDue(RocksIterator iterator, long nowMs, int max) {
+    var fingerprints = new ArrayList<Long>(max);
+    for (; iterator.isValid() && fingerprints.size() < max; iterator.next()) {
+      var key = ByteBuffer.wrap(iterator.key());
+      if (key.get() != WAITING || key.getLong() > nowMs) {
+        break; // past the WAITING entries, or not due yet
+      }
+      fingerprints.add(key.getLong());
+    }
+    return fingerprints;
   }
 
   /**
